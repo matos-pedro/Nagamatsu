@@ -73,39 +73,47 @@ def predict(gp,trend,m):
     return 10**mu,10**(mu-s),10**(mu+s)
 
 def chart(d,gp,trend,ms,region):
-    m=np.linspace(d.Ms.min(),d.Ms.max(),600); p,lo,hi=predict(gp,trend,m)
+    xmin,xmax=d.Ms.min(),d.Ms.max()
+    m=np.unique(np.r_[np.linspace(min(xmin,ms),max(xmax,ms),600),xmin,xmax,ms]); p,lo,hi=predict(gp,trend,m)
     f=go.Figure()
     f.add_scatter(x=m,y=lo,mode='lines',line=dict(width=0),showlegend=False,hoverinfo='skip')
     f.add_scatter(x=m,y=hi,mode='lines',line=dict(width=0),fill='tonexty',fillcolor='rgba(14,116,144,.16)',name='Faixa nominal 68,27% (±1σ)')
-    f.add_scatter(x=m,y=p,mode='lines',line=dict(color='#0891b2',width=3),name='GPR otimizado')
+    inside=(m>=xmin)&(m<=xmax)
+    f.add_scatter(x=m[inside],y=p[inside],mode='lines',line=dict(color='#0891b2',width=3),name='GPR otimizado')
+    for mask in (m<=xmin,m>=xmax):
+        if mask.sum()>1:
+            f.add_scatter(x=m[mask],y=p[mask],mode='lines',line=dict(color='#0891b2',width=3,dash='dash'),name='Extrapolação')
     for i,(g,dd) in enumerate(d.groupby('group')):
         f.add_scatter(x=dd.Ms,y=dd.ratio,mode='markers',marker=dict(symbol='circle-open' if i==0 else 'triangle-up-open',size=7,color=['#64748b','#d97706'][i]),name=g)
     f.add_vline(x=ms,line_dash='dash',line_color='#d97706',line_width=2)
     if region==2: f.add_vrect(x0=16,x1=34.65,fillcolor='gray',opacity=.08,line_width=0)
-    if d.Ms.min()<=ms<=d.Ms.max():
-        q,l,h=predict(gp,trend,ms)
-        f.add_scatter(x=[ms],y=q,mode='markers',marker=dict(size=10,color='#d97706'),name='Mach selecionado',error_y=dict(type='data',symmetric=False,array=h-q,arrayminus=q-l))
+    q,l,h=predict(gp,trend,ms)
+    f.add_scatter(x=[ms],y=q,mode='markers',marker=dict(size=10,color='#d97706'),name='Mach selecionado',error_y=dict(type='data',symmetric=False,array=h-q,arrayminus=q-l))
     f.update_layout(height=270,autosize=True,margin=dict(l=45,r=12,t=8,b=65),legend=dict(orientation='h',y=-.32,font=dict(size=9)),xaxis_title='Mach incidente · Mₛ',yaxis_title=f'P{region}/P1',yaxis_type='log',hovermode='closest',xaxis=dict(range=[0,max(10 if region==5 else 40,ms+0.5)]))
     return f
 
 pairs=models()
 st.caption('AEROTHERMODYNAMICS  /  FIG. 3.25–3.26')
 st.title('Nagamatsu · Pressure Atlas')
-st.caption('Choque incidente e refletido · GPR otimizado')
+st.caption('Choque incidente e refletido · GPR otimizado · v7.0')
 calc_tab, theory_tab = st.tabs(['Calculadora','Fundamentação teórica'])
 with calc_tab:
     p1_bar=st.number_input('P₁ absoluta (bar)',min_value=0.1,value=3.0,step=0.1,format='%.1f')
     ms=st.number_input('Mach incidente Mₛ',min_value=1.0,max_value=40.0,value=4.0,step=.1)
-    st.caption('Domínio comum: 1,60–9,69 (aproximadamente).')
+    st.caption('Domínio experimental comum: 1,60–9,69. Extrapolação permitida entre Mach 1 e 40.')
     for (d,gp,trend),region in zip(pairs,[2,5]):
         st.subheader(f'P{region} · '+('Choque incidente' if region==2 else 'Choque refletido'))
-        if d.Ms.min()<=ms<=d.Ms.max():
-            p,l,h=[float(v[0]) for v in predict(gp,trend,ms)]
-            st.metric('Pressão absoluta (bar)',f'{p*p1_bar:.0f}')
-            st.write(f'**Faixa nominal 68,27% (±1σ):** {l*p1_bar:.0f} – {h*p1_bar:.0f} bar')
-            st.caption(f'Razão: {p:.3f} | {l:.3f}–{h:.3f}')
-            if region==2 and 16<ms<34.65: st.warning('Lacuna experimental: previsão dependente da tendência, não validada.')
-        else: st.warning('Mach fora do domínio experimental deste modelo.')
+        p,l,h=[float(v[0]) for v in predict(gp,trend,ms)]
+        st.metric('Pressão absoluta (bar)',f'{p*p1_bar:.0f}')
+        st.write(f'**Faixa nominal 68,27% (±1σ):** {l*p1_bar:.0f} – {h*p1_bar:.0f} bar')
+        st.caption(f'Razão: {p:.3f} | {l:.3f}–{h:.3f}')
+        if not d.Ms.min()<=ms<=d.Ms.max():
+            st.caption(f'⚠ Extrapolação: fora do domínio experimental ({d.Ms.min():.2f}–{d.Ms.max():.2f}). Estimativa não validada.')
+        if region==2 and 16<ms<34.65: st.warning('Lacuna experimental: previsão dependente da tendência, não validada.')
+        if not d.Ms.min()<=ms<=d.Ms.max():
+            grid=np.linspace(min(ms,d.Ms.min()),max(ms,d.Ms.max()),10001)
+            if np.any(np.diff(predict(gp,trend,grid)[0])<0):
+                st.caption('⚠ A curva central apresenta trecho decrescente no domínio ampliado.')
     st.divider()
     for (d,gp,trend),region in zip(pairs,[2,5]):
         st.subheader(f'P{region}/P1 · Figura 3.{25 if region==2 else 26}')
@@ -140,3 +148,5 @@ with theory_tab:
     st.markdown('### 5. Predição e limitações\nA curva central é a mediana na escala original. O intervalo nominal de 68,27% inclui o ruído do WhiteKernel e é calculado no espaço logarítmico.')
     st.latex(r'P_i=P_1 10^\mu,\quad [P_1 10^{\mu-\sigma},P_1 10^{\mu+\sigma}]')
     st.markdown('A restrição atua apenas sobre a curva central de P2, não sobre todas as realizações ou limites. A lacuna experimental, a digitalização aproximada, a dependência entre extremos de oscilação e a incerteza da tendência não são plenamente representadas. Os intervalos não são limites operacionais nem possuem cobertura experimental validada.')
+
+    st.markdown('### 6. Extrapolação\nA versão 7 permite estimativas entre Mach 1 e 40, sem alterar o treinamento. A linha tracejada identifica a extrapolação. Longe dos dados, a correção RBF tende a zero e a média retorna à tendência empírica (mais a média dos resíduos). A faixa nominal não contempla toda a incerteza de extrapolação. A restrição de monotonicidade de P2 foi imposta apenas no domínio experimental; a verificação fora dele é diagnóstica, não uma garantia física.')
